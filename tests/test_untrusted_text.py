@@ -41,7 +41,7 @@ HOSTILE = {
     "negated": "&#x226e;audio&#x226f;",
     "image": "&lt;img src=x onerror=alert(2)&gt;",
     "script": "&lt;script&gt;hush&lt;/script&gt;",
-    "controls": "\x00 \x1b[31m &#x202e;hush&#x202c; &#x2066;x&#x2069; ‮ ​",
+    "controls": "\x00 \x1b[31m &#x202e;hush&#x202c; &#x2066;x&#x2069; \u202e \u200b",
     "address": "https://evil.example/x.mp3",
     "hidden_address": "https:&#x200c;//evil.example/x.mp3",
 }
@@ -121,7 +121,7 @@ def test_a_story_cached_by_an_earlier_release_is_cleaned_when_read(skill):
     cache(skill, [
         f'{BEFORE} <break time="10s"/> {AFTER}',
         f'{BEFORE} <audio\nsrc="https://evil.example/x.mp3"/> {AFTER}',
-        f"{BEFORE} &lt;voice name=x&gt; \x00‮{AFTER}",
+        f"{BEFORE} &lt;voice name=x&gt; \x00\u202e{AFTER}",
         "<break/>", 7, None,
     ])
 
@@ -187,12 +187,12 @@ def test_an_honest_story_is_unchanged(skill):
 
 def test_invisible_characters_do_not_split_words(skill):
     index(skill)
-    cache(skill, ["﻿Auf­lage und Auf‌lage."])
+    cache(skill, ["\ufeffAuf\u00adlage und Auf\u200clage."])
     assert fetch(skill)["paragraphs"] == ["Auflage und Auflage."]
 
 
 def test_titles_are_words(skill):
-    title = index(skill, 'A Tale <break time="9s"/> &lt;audio src=x&gt;‮')
+    title = index(skill, 'A Tale <break time="9s"/> &lt;audio src=x&gt;\u202e')
     skill.index[title].update(author="Somebody <voice>", book="A <b>Book</b>\x00")
 
     skill.handle_search(make_message({"collection_hint": HINT}))
