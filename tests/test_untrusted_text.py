@@ -474,3 +474,17 @@ def test_a_cleaner_from_before_0_38_is_not_used(monkeypatch):
     said = module.clean_paragraph(
         f"{BEFORE} \uff1cbreak time='9s'/\uff1e \uff06lt;voice\uff06gt; {AFTER}")
     assert said == f"{BEFORE} {AFTER}"
+
+
+@pytest.mark.parametrize("opening", ["[Footnote ", "[FN#1 ", "(x) [Footnote: "])
+def test_footnotes_never_closed_cost_little(opening):
+    text = "[Footnote: gone.] " + opening * 60_000
+    started = time.monotonic()
+    said = skill_module.clean(text)
+    assert time.monotonic() - started < 5
+    assert said == (opening * 60_000).strip()
+
+
+def test_a_footnote_is_left_out_wherever_it_stands():
+    text = "One[Footnote: a] two [FN#3: b] three [Footnote never closed"
+    assert skill_module.clean(text) == "One two three [Footnote never closed"

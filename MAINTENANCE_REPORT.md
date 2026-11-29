@@ -2,6 +2,26 @@ Last Edit: Claude Sonnet 5.5 - 2026-11-29 - Motive: Check the story cleaning aga
 
 # Maintenance report (Thalovant fork)
 
+## 2026-11-29 - A footnote never closed (same unreleased build)
+
+**Why.** The pattern that leaves out a footnote inside a sentence was tried from
+every "[Footnote" of a paragraph to its end when none was closed, so the time
+grew with the square of the page's size: a few hundred thousand characters held
+the runtime for many seconds. The pattern predates this branch.
+
+**Change.** Footnotes are looked for only as far as the last "]". What is left
+out is the same (compared on 400 000 random paragraphs).
+
+**Verification.** `pytest tests` on Python 3.11 and 3.12: 388 passed with
+thalovant-skillkit 0.41.0, 383 passed and 5 skipped with 0.40.0 (and with 0.38.2
+on 3.11). The new timing tests fail on the previous source. No hub or voice was
+used.
+
+**Transparency Report.** AI Model: Claude Sonnet 5.5 (`claude-sonnet-5-5`) in
+Claude Code. Actions Taken: probed the patterns, fixed this one, wrote the tests
+and this entry. Oversight: no human reviewed this before it was pushed; not
+merged, tagged or released by the AI.
+
 ## 2026-11-29 - Checked against the released SkillKit 0.41.0 (same unreleased build)
 
 **Why.** One test expected a draft rule: the released kit says a comparison

@@ -545,7 +545,12 @@ def is_title(text):
 
 def clean(text):
     """A paragraph without the footnote numbers and footnotes inside it."""
-    return INLINE_FOOTNOTE.sub("", FOOTNOTE_MARKER.sub("", text)).strip()
+    text = FOOTNOTE_MARKER.sub("", text)
+    # footnotes are only looked for as far as the last "]": past it there is none,
+    # and each "[Footnote" there would be read to the end of the paragraph again,
+    # which on a hostile page costs the square of its length
+    closed = text.rfind("]") + 1
+    return (INLINE_FOOTNOTE.sub("", text[:closed]) + text[closed:]).strip()
 
 
 def is_source_note(text):
