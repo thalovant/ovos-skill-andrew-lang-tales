@@ -73,6 +73,19 @@ came from ("Grimm.", "[From Ungarische Mährchen.]"), bare section
 numbers and Gutenberg's licence are left out. A story also ends where a
 tale the index does not have begins, instead of running on into it.
 
+Everything sent on the bus is words only, cleaned with thalovant-skillkit's
+`speakable`: an HTML entity on the page cannot become markup that the voice
+reading the story would obey, and addresses, control and bidirectional
+characters and raw phoneme brackets (`[[`) are taken out. A story cached by an
+earlier release is cleaned as it is read. Long paragraphs are cleaned in pieces
+and never cut short. With thalovant-skillkit 0.41 or later a `<` or `>` that
+stands next to a number is said in words in the story's language, any other is
+dropped, and ordinary writing is not rewritten. An older kit, which a hub
+upgraded in place keeps until its runtime restarts, drops every such sign. Beside
+it the skill closes what that cleaner lets through (an entity left to read, a
+`www.` address, raw phoneme brackets), and the cleaner of a kit before 0.38 is
+not used.
+
 ## Languages
 
 **English only.** Andrew Lang's Fairy Books are sourced from Project
@@ -149,3 +162,6 @@ Scraping/extraction logic ported from
 This `thalovant` branch is Thalovant's fork. Its builds are versioned
 `X.Y.Z+thalovant.N` (see `version.py` and `MAINTENANCE_REPORT.md`) and are
 installed from Thalovant's skill index, not from PyPI.
+
+From `thalovant.4` this build needs Python 3.11 or later and
+`thalovant-skillkit` 0.38.2 or later.

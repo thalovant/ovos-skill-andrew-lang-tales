@@ -43,7 +43,9 @@ from bs4 import BeautifulSoup, Tag
 from functools import lru_cache
 import gc
 import hashlib
+import html
 import importlib.metadata
+import inspect
 import json
 import os
 import random
@@ -51,6 +53,21 @@ import re
 import threading
 import time
 import unicodedata
+
+
+try:
+    from thalovant_skillkit.safety import speakable
+except ImportError:  # before 0.37
+    speakable = None
+#: SkillKit 0.41 or later is loaded.
+KIT_CLEANS = speakable is not None and \
+    "lang" in inspect.signature(speakable).parameters
+try:
+    # new in 0.38; 0.37's speakable() reads no entity and leaves wide brackets, so
+    # without this name it is not used
+    from thalovant_skillkit.safety import strip_markup
+except ImportError:  # the skill's own fallback, see as_words()
+    speakable = None
 
 
 class StoryFetchError(Exception):
@@ -325,6 +342,137 @@ class StoryCache:
 
 # --- extracting a story's text -----------------------------------------------
 
+# The HTML parser decodes a page's entities, so '&lt;audio ...&gt;' on it is a
+# tag in the text, and a voice reads a tag as markup. Whatever is sent on the
+# bus goes through thalovant-skillkit's speakable(): no angle bracket, no
+# address, no control or bidirectional character. From SkillKit 0.41 a
+# comparison sign that stands next to a number is said in the story's language
+# (elsewhere it is dropped) and ordinary writing comes back as it was written. A
+# hub upgraded in place keeps the SkillKit it imported at boot until it
+# restarts, so the loaded one is asked what it does, and what an older one lets
+# through is closed here.
+
+#: The language of every story here: comparison signs are said in it.
+STORY_LANG = "en-US"
+# speakable() reads at most CLEAN_LIMIT characters of a value: a longer line is
+# cleaned in pieces
+CLEAN_PIECE = 1200
+CLEAN_LIMIT = 2400
+NAME_LIMIT = 300  # a title, an author or a book
+ENTITY_PASSES = 8
+# a numeric reference too long for any character: html.unescape() raises on one
+# of a few thousand digits
+LONG_REFERENCE = re.compile(r"&#[0-9]{9,};?")
+# a tag, for an older SkillKit: every '<' is read only as far as the next one
+MARKUP_TAG = re.compile(r"<[A-Za-z/!?][^<>]*>")
+# for an older SkillKit: the '&' that may start an HTML entity, and a "www."
+# address
+ENTITY_START = re.compile(r"&(?=[#A-Za-z])")
+WWW_ADDRESS = re.compile(r"(?i)(?<![a-z0-9])www[0-9]{0,3}\.\S+")
+# an older speakable() puts a space in place of these, inside a word: soft
+# hyphen, zero width (non-)joiner, byte order mark
+SILENT_CHARACTERS = dict.fromkeys(map(ord, "\u00ad\u200c\u200d\ufeff"))
+# a name may be put into a dialog line, where these expand or are filled
+DIALOG_CHARACTERS = dict.fromkeys(map(ord, "[]{}|"), " ")
+
+
+def read_entities(text):
+    """`text` with its HTML entities read until none is left."""
+    for _ in range(ENTITY_PASSES):
+        read = html.unescape(LONG_REFERENCE.sub(" ", text))
+        if read == text:
+            break
+        text = read
+    return text
+
+
+def fold(text):
+    """`text` with wide and styled forms as the plain characters a voice reads
+    them as (NFKC), the ellipsis left alone."""
+    return "\u2026".join(unicodedata.normalize("NFKC", part)
+                         for part in text.split("\u2026"))
+
+
+def as_words(value, limit):
+    """`value` as words only, on one line, at most `limit` characters; "" for
+    anything that is not text."""
+    if KIT_CLEANS:
+        return speakable(value, limit, lang=STORY_LANG)
+    if speakable is not None:
+        said = speakable(value, limit)
+    elif isinstance(value, str):  # no cleaner to use: SkillKit before 0.38
+        said = fold(read_entities(fold(value[:limit])))
+        said = MARKUP_TAG.sub(" ", said).replace("://", " ")
+        said = "".join(c if c.isprintable() and c not in "<>\u226e\u226f" else " "
+                       for c in said)
+        said = " ".join(said.split())[:limit]
+    else:
+        said = ""
+    # an older cleaner lets through the two characters the speech markup writer
+    # deletes, which would join what stands around them, and "www." addresses.
+    # What it read out of an entity may be another entity: none is left to read,
+    # so no later reading spells markup, an address or a phoneme
+    said = said.replace("\ufffe", " ").replace("\uffff", " ")
+    said = ENTITY_START.sub("& ", said).replace("://", " ")
+    said = " ".join(WWW_ADDRESS.sub(" ", said).split())
+    # raw phonemes last: nothing after this can bring two brackets together
+    return re.sub(r"([\[\]])(?=\1)", r"\1 ", said)[:limit]
+
+
+def clean_name(text):
+    """A title, an author or a book's name as words only."""
+    return " ".join(as_words(text, NAME_LIMIT).translate(DIALOG_CHARACTERS).split())
+
+
+def one_space(text):
+    """`text` with single spaces and no empty line, so that no run of blanks
+    is left to slow a search down."""
+    return "\n".join(filter(None, (" ".join(line.split())
+                                    for line in text.split("\n"))))
+
+
+def clean_line(line):
+    """One line as words only, however long: nothing is cut off."""
+    if not KIT_CLEANS:
+        line = line.translate(SILENT_CHARACTERS)
+    pieces, start = [], 0
+    while len(line) - start > CLEAN_PIECE:
+        end = line.rfind(" ", start + 1, start + CLEAN_PIECE + 1)
+        if end < 0:
+            end = start + CLEAN_PIECE
+        pieces.append(line[start:end])
+        start = end
+    pieces.append(line[start:])
+    return " ".join(filter(None, (as_words(piece, CLEAN_LIMIT)
+                                for piece in pieces)))
+
+
+def clean_paragraph(text):
+    """A paragraph or a stanza as words only, its lines kept; "" for anything
+    that is not text or holds nothing to read."""
+    if not isinstance(text, str):
+        return ""
+    text = one_space(text)
+    if "<" in text or "&" in text:
+        # first over the whole paragraph: a tag may span two lines, or two of
+        # the pieces a long line is cleaned in. Entities may spell blanks.
+        text = one_space(read_entities(text))
+        if not KIT_CLEANS:
+            text = one_space(MARKUP_TAG.sub(" ", text))
+    if KIT_CLEANS:
+        # also says the comparisons while the paragraph is whole: said inside a
+        # piece, "\u2264" in words could make it longer than the cleaner keeps
+        text = one_space(strip_markup(text, lang=STORY_LANG))
+    return "\n".join(filter(None, map(clean_line, text.split("\n"))))
+
+
+def clean_paragraphs(paragraphs):
+    """A story's paragraphs as words only, the empty ones left out."""
+    if not isinstance(paragraphs, list):
+        return []
+    return list(filter(None, map(clean_paragraph, paragraphs)))
+
+
 LINE_BREAK = "\u2028"  # what a <br> becomes, to tell it from the HTML's own wrapping
 # 'Court.(1)', 'thither. [20]': the number of a footnote, which is not
 # read, so neither is the number
@@ -397,7 +545,12 @@ def is_title(text):
 
 def clean(text):
     """A paragraph without the footnote numbers and footnotes inside it."""
-    return INLINE_FOOTNOTE.sub("", FOOTNOTE_MARKER.sub("", text)).strip()
+    text = FOOTNOTE_MARKER.sub("", text)
+    # footnotes are only looked for as far as the last "]": past it there is none,
+    # and each "[Footnote" there would be read to the end of the paragraph again,
+    # which on a hostile page costs the square of its length
+    closed = text.rfind("]") + 1
+    return (INLINE_FOOTNOTE.sub("", text[:closed]) + text[closed:]).strip()
 
 
 def is_source_note(text):
@@ -463,7 +616,8 @@ def story_paragraphs(soup, anchor, other_anchors):
             if END_OF_BOOK.match(text) or is_title(text):
                 break
             paragraphs.extend(clean(stanza) for stanza in verse_stanzas(text))
-    paragraphs = [p for p in paragraphs if p and not CHAPTER_HEADING.match(p)]
+    paragraphs = [p for p in map(clean_paragraph, paragraphs)
+                  if p and not CHAPTER_HEADING.match(p)]
     while paragraphs and is_source_note(paragraphs[-1]):
         paragraphs.pop()
     if paragraphs and BRACKETED_NOTE.match(paragraphs[0]):
@@ -662,7 +816,8 @@ class AndrewLangTales(OVOSSkill):
             self._failures[f"{url}#{a}"] = (time.monotonic(), f"{error} in {url}")
 
     def get_story_paragraphs(self, entry):
-        return self._get_story_record(entry)["paragraphs"]
+        # cleaned on the way out too: an earlier release cached them as they came
+        return clean_paragraphs(self._get_story_record(entry)["paragraphs"])
 
     def _get_story_record(self, entry):
         """A story and its source edition: from the cache when available, else by
@@ -762,9 +917,9 @@ class AndrewLangTales(OVOSSkill):
         self.bus.emit(message.reply(COMMON_READING_SEARCH_RESPONSE, {
             "skill_id": self.skill_id,
             "content_id": title,
-            "title": title,
-            "author": entry.get("author") or "Andrew Lang",
-            "collection": entry.get("book") or "",
+            "title": clean_name(title),
+            "author": clean_name(entry.get("author")) or "Andrew Lang",
+            "collection": clean_name(entry.get("book")),
             "source": SOURCE_NAME,
             "confidence": confidence,
         }))
@@ -781,10 +936,10 @@ class AndrewLangTales(OVOSSkill):
             self.log.error(f"Could not fetch story '{content_id}': {e}")
             self.bus.emit(message.reply(COMMON_READING_FETCH_CONTENT_RESPONSE, {"paragraphs": []}))
             return
-        result = {"paragraphs": record["paragraphs"]}
+        result = {"paragraphs": clean_paragraphs(record["paragraphs"])}
         if message.data.get("include_source") is True:
             source_url = record.get("source_url", entry["url"])
-            result["source"] = {"title": content_id, "url": f"{source_url}#{entry['anchor']}"}
+            result["source"] = {"title": clean_name(content_id), "url": f"{source_url}#{entry['anchor']}"}
         self.bus.emit(message.reply(COMMON_READING_FETCH_CONTENT_RESPONSE, result))
 
     def handle_ping(self, message):
